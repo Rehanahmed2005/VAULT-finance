@@ -1,0 +1,42 @@
+#!/bin/bash
+# Run as root on vault-worker from a directory containing update-worker.
+set -euo pipefail
+account=rehansalmani2005
+base=/home/$account/VAULT-finance
+state=/home/$account/vault-deploy
+[[ $(systemctl show vault-bot.service -p User --value) == "$account" ]]
+[[ -x "$base/.venv/bin/python" && -f "$base/.env" ]]
+install -d -o "$account" -g "$(id -gn "$account")" -m 700 "$state" "$state/releases"
+if [[ ! -L "$state/current" ]]; then
+    runuser -u "$account" -- ln -s "$base" "$state/current"
+fi
+install -m 0755 "$(dirname "$0")/update-worker" /usr/local/sbin/vault-update-worker
+install -d /etc/systemd/system/vault-bot.service.d
+cat > /etc/systemd/system/vault-bot.service.d/50-vault-release.conf <<UNIT
+[Service]
+WorkingDirectory=$state/current
+ExecStart=
+ExecStart=$state/current/.venv/bin/python $state/current/src/bot.py
+UNIT
+cat > /etc/systemd/system/vault-update.service <<'UNIT'
+[Unit]
+Description=Install the tested VAULT release
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/vault-update-worker
+TimeoutStartSec=15min
+UNIT
+cat > /etc/systemd/system/vault-update.timer <<'UNIT'
+[Unit]
+Description=Check GitHub for a tested VAULT release
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=1min
+AccuracySec=5s
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now vault-update.timer
