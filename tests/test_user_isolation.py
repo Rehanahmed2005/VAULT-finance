@@ -38,6 +38,32 @@ class UserIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(connections.stop)
         Database.init_db()
 
+    def test_legacy_migration_requires_an_empty_ledger(self):
+        connection = Database.get_connection()
+        self.addCleanup(connection.close)
+        connection.autocommit = True
+        with connection.cursor() as cursor:
+            cursor.execute("DROP TABLE transactions, user_identities, users")
+            cursor.execute("""
+                CREATE TABLE transactions (
+                    id SERIAL PRIMARY KEY, trans_type VARCHAR(20), amount DECIMAL,
+                    category VARCHAR(100), note TEXT, date DATE
+                )
+            """)
+            cursor.execute("INSERT INTO transactions (note) VALUES ('fixture')")
+            with self.assertRaisesRegex(ValueError, "contains records"):
+                Database.init_db(migrate_empty_legacy=True)
+            cursor.execute("SELECT note, to_regclass('users') FROM transactions")
+            self.assertEqual(cursor.fetchall(), [("fixture", None)])
+            cursor.execute("DELETE FROM transactions WHERE note = 'fixture'")
+
+        Database.init_db(migrate_empty_legacy=True)
+        user = Database.resolve_user_identity("telegram", 1001)
+        self.assertEqual(Database.load_transactions(user), [])
+        Database.record_transaction(user, "income", 20, "gift", "after migration")
+        Database.init_db(migrate_empty_legacy=True)
+        self.assertEqual([t.note for t in Database.load_transactions(user)], ["after migration"])
+
     def test_identity_and_transaction_ownership(self):
         alice = Database.resolve_user_identity("telegram", 1001)
         bob = Database.resolve_user_identity("telegram", 1002)
