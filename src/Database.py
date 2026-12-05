@@ -84,6 +84,76 @@ def init_db():
         cursor.close()
         connection.close()
 
+
+def resolve_user_identity(provider, provider_user_id):
+    connection = get_connection()
+    cursor = connection.cursor()
+
+    try:
+        provider_user_id = str(provider_user_id)
+
+        # Check whether this platform identity already exists
+        cursor.execute("""
+            SELECT user_id
+            FROM user_identities
+            WHERE provider = %s AND provider_user_id = %s
+        """, (provider, provider_user_id))
+
+        result = cursor.fetchone()
+
+        if result:
+            connection.commit()
+            return result[0]
+
+        # Create a new VAULT user
+        cursor.execute("""
+            INSERT INTO users DEFAULT VALUES
+            RETURNING id
+        """)
+
+        new_user_id = cursor.fetchone()[0]
+
+        # Link the platform identity to the VAULT user
+        cursor.execute("""
+            INSERT INTO user_identities
+                (user_id, provider, provider_user_id)
+            VALUES (%s, %s, %s)
+            ON CONFLICT (provider, provider_user_id)
+            DO NOTHING
+            RETURNING user_id
+        """, (new_user_id, provider, provider_user_id))
+
+        result = cursor.fetchone()
+
+        if result:
+            user_id = result[0]
+        else:
+            # Another request created this identity simultaneously
+            cursor.execute("""
+                SELECT user_id
+                FROM user_identities
+                WHERE provider = %s AND provider_user_id = %s
+            """, (provider, provider_user_id))
+
+            user_id = cursor.fetchone()[0]
+
+            # Remove the unused user we just created
+            cursor.execute("""
+                DELETE FROM users WHERE id = %s
+            """, (new_user_id,))
+
+        connection.commit()
+        return user_id
+
+    except Exception:
+        connection.rollback()
+        raise
+
+    finally:
+        cursor.close()
+        connection.close()
+
+
 def load_transactions():
     start = time.time()
 
