@@ -15,11 +15,31 @@ DATABASE_URL = os.getenv('DATABASE_URL')
 def get_connection():
     return psycopg2.connect(DATABASE_URL, sslmode='disable')
 
-def init_db():
+def init_db(*, migrate_empty_legacy=False):
     connection = get_connection()
     cursor = connection.cursor()
 
     try:
+        if migrate_empty_legacy:
+            cursor.execute("SELECT to_regclass('transactions')")
+            if cursor.fetchone()[0] is not None:
+                cursor.execute("SET LOCAL lock_timeout = '5s'")
+                cursor.execute("LOCK TABLE transactions IN ACCESS EXCLUSIVE MODE")
+                cursor.execute('''
+                    SELECT attname FROM pg_attribute
+                    WHERE attrelid = 'transactions'::regclass
+                      AND attnum > 0 AND NOT attisdropped
+                ''')
+                columns = {row[0] for row in cursor}
+                if columns == {"id", "trans_type", "amount", "category", "note", "date"}:
+                    cursor.execute("SELECT EXISTS (SELECT 1 FROM transactions)")
+                    if cursor.fetchone()[0]:
+                        raise ValueError("Legacy ledger contains records. Migration stopped.")
+                    cursor.execute("DROP TABLE transactions RESTRICT")
+                elif columns != {"id", "user_id", "trans_type", "amount", "category",
+                                 "note", "transaction_date"}:
+                    raise ValueError("Unrecognized transactions schema. Migration stopped.")
+
         # users table
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS users (
