@@ -1,0 +1,55 @@
+#!/bin/bash
+set -euo pipefail
+
+account=rehansalmani2005
+base=/home/$account/VAULT-finance
+state=/home/$account/vault-deploy
+repo=https://github.com/Rehanahmed2005/VAULT-finance.git
+ref=refs/heads/vault-production
+as_worker() { runuser -u "$account" -- "$@"; }
+
+if result=$(as_worker git ls-remote --exit-code "$repo" "$ref"); then
+    revision=${result%%[[:space:]]*}
+else
+    status=$?
+    [[ $status == 2 ]] && exit 0  # The first tested release has yet to be published.
+    exit "$status"
+fi
+[[ $revision =~ ^[0-9a-f]{40}$ ]]
+candidate=$state/releases/$revision
+previous=$(readlink "$state/current")
+[[ $previous == "$candidate" ]] && exit 0
+
+# Prepare releases separately from the running code, its virtualenv and .env.
+if [[ ! -f "$candidate/.ready" ]]; then
+    as_worker git -C "$base" fetch --quiet "$repo" "$ref"
+    [[ $(as_worker git -C "$base" rev-parse FETCH_HEAD) == "$revision" ]] || exit 0
+    as_worker mkdir -p "$candidate"
+    as_worker git -C "$base" archive "$revision" | as_worker tar -x -C "$candidate"
+    as_worker "$base/.venv/bin/python" -m venv "$candidate/.venv"
+    as_worker "$candidate/.venv/bin/python" -m pip install -q -r "$candidate/requirements.txt"
+    as_worker touch "$candidate/.ready"
+fi
+as_worker "$candidate/.venv/bin/python" "$candidate/deploy/check_schema.py" "$base/.env"
+
+switch_to() {
+    as_worker ln -sfn "$1" "$state/next"
+    as_worker mv -Tf "$state/next" "$state/current"
+}
+switch_to "$candidate"
+if systemctl restart vault-bot.service; then
+    pid=$(systemctl show vault-bot.service -p MainPID --value)
+    sleep 15
+    if [[ $pid != 0 && $pid == "$(systemctl show vault-bot.service -p MainPID --value)" ]] &&
+        systemctl is-active --quiet vault-bot.service; then
+        echo "vault-bot.service running revision $revision"
+        # Retain the active and previous releases.
+        as_worker find "$state/releases" -mindepth 1 -maxdepth 1 -type d \
+            ! -path "$candidate" ! -path "$previous" -exec rm -rf -- {} +
+        exit 0
+    fi
+fi
+switch_to "$previous"
+systemctl restart vault-bot.service
+echo "Worker startup failed for $revision. Restored $previous." >&2
+exit 1

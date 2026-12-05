@@ -78,7 +78,17 @@ Refer to the current status section to see how Pillow will be used to send stats
 - [`python-telegram-bot`](https://github.com/python-telegram-bot/python-telegram-bot) — conversation handling, inline keyboards
 - PostgreSQL (`psycopg2`) — transaction storage
 - `python-dotenv` — local environment config
-- Deployed on Railway via GitHub auto-deploy
+- Google Compute Engine runs the Telegram worker under systemd.
+
+## Production deployments
+
+A push to `main`, including a merged pull request, runs the isolation tests against temporary PostgreSQL on GitHub Actions. A passing run fast-forwards the `vault-production` branch to the tested commit. Reserve that branch for the release workflow. The workflow requires Actions to be enabled and its release job to have permission to push to that branch.
+
+The `vault-worker` VM checks the branch about once a minute. It builds a separate virtual environment, checks the production schema, then restarts `vault-bot.service` on the selected revision. A failed schema check leaves the current worker running. If the restarted process exits during its 15-second startup check, the updater switches back to the previous release. The original checkout supplies the existing systemd environment file.
+
+GitHub shows test and release-publication results. To check installation on the VM, run `journalctl -u vault-update.service -n 30` and `readlink /home/rehansalmani2005/vault-deploy/current`. To pause deployment, run `sudo systemctl stop vault-update.timer`. On a replacement VM with the same account, checkout and bot unit layout, install the timer with `sudo bash deploy/install-worker`.
+
+The first multi-user release requires a migrated production database. Legacy rows need a confirmed owner before backfilling `user_id` and migrating `date` to `transaction_date`.
 
 ## Project structure
 
