@@ -3,7 +3,7 @@ import os
 
 from dotenv import load_dotenv
 from logic import get_balance, get_category_summary, get_income_sources, get_quick_suggestion
-from Database import load_transactions, record_transaction, init_db
+from Database import load_transactions, record_transaction, init_db, resolve_user_identity
 
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ApplicationBuilder, CallbackQueryHandler, ContextTypes, CommandHandler, ConversationHandler, MessageHandler, filters
@@ -19,10 +19,14 @@ logging.basicConfig(
 
 CHOOSING, TYPING, CHOOSING_CATEGORY, TYPING_CATEGORY = range(4)
 
+def vault_user_id(update: Update):
+    return resolve_user_identity("telegram", update.effective_user.id)
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     #Quick log for most reoccuring transactions 
-    transactions = load_transactions()[-30:]
+    transactions = load_transactions(vault_user_id(update))[-30:]
     suggestions = get_quick_suggestion(transactions)
 
     context.user_data["quick_suggestions"] = suggestions
@@ -78,7 +82,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     #history buttons: Handle history viewing options 
     if query.data in ["expense_history", "income_history", "both_history"]:
 
-        transactions = load_transactions()
+        transactions = load_transactions(vault_user_id(update))
 
         if query.data == "expense_history":
             transactions = [
@@ -122,7 +126,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         index = int(query.data.split("_")[1]) #splitting the list as ["quick", "i"] into "i" and typecasting to int
         suggestion = suggestions[index]
 
-        record_transaction(trans_type="expense", amount=suggestion[1], category=suggestion[0], note=suggestion[2])
+        record_transaction(vault_user_id(update), "expense", suggestion[1], suggestion[0], suggestion[2])
 
         await context.bot.delete_message(
             chat_id=update.effective_chat.id,
@@ -171,10 +175,12 @@ async def typing_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["amount"] = amount 
     context.user_data["note"] = note
 
+    user_id = vault_user_id(update)
+
     #Custom Categorization
     if context.user_data["trans_type"] == 'expense':
         
-        transactions = load_transactions()
+        transactions = load_transactions(user_id)
         custom_categories = set()
         
         for transaction in transactions:
@@ -237,13 +243,13 @@ async def typing_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if keyword in candidate:
                 candidate = candidate.replace(keyword, " ").strip()
         
-        transactions = load_transactions()
+        transactions = load_transactions(user_id)
         sources = get_income_sources(transactions)
 
         if candidate in sources:
             category = candidate
 
-            record_transaction(trans_type=context.user_data["trans_type"], amount=amount, category=category, note=note)
+            record_transaction(user_id, "income", amount, category, note)
         
             await update.message.reply_text(
                 f"Transaction recorded under \"{category}\". Your ledger has been updated."
@@ -298,7 +304,7 @@ async def category_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else:
             category = query.data
 
-    record_transaction(trans_type=trans_type, amount=amount, category=category, note=note)
+    record_transaction(vault_user_id(update), trans_type, amount, category, note)
 
     if trans_type == "expense":
         await context.bot.edit_message_text(
@@ -318,7 +324,10 @@ async def category_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def custom_category_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     category = update.message.text.strip()
 
-    record_transaction(trans_type=context.user_data["trans_type"], amount=context.user_data["amount"], category=category, note=context.user_data["note"])
+    record_transaction(
+        vault_user_id(update), context.user_data["trans_type"],
+        context.user_data["amount"], category, context.user_data["note"],
+    )
     
     await update.message.reply_text(
         f"Transaction recorded under \"{category}\". Your ledger has been updated."
@@ -328,7 +337,7 @@ async def custom_category_handler(update: Update, context: ContextTypes.DEFAULT_
     return CHOOSING
 
 async def stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    transactions = load_transactions()
+    transactions = load_transactions(vault_user_id(update))
     balance = get_balance(transactions)
     await update.message.reply_text(
         f"Your current balance is: ₹{balance}"

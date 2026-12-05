@@ -19,70 +19,202 @@ def init_db():
     connection = get_connection()
     cursor = connection.cursor()
 
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS transactions (
-            id SERIAL PRIMARY KEY,
-            trans_type VARCHAR(20) NOT NULL,
-            amount DECIMAL NOT NULL,
-            category VARCHAR(100) NOT NULL,
-            note TEXT,
-            date DATE NOT NULL
-        )          
-    """)
+    try:
+        # users table
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        """)
 
-    connection.commit()
-    cursor.close()
-    connection.close()
+        #user_identities table
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS user_identities (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                user_id BIGINT NOT NULL,
+                provider VARCHAR(30) NOT NULL,
+                provider_user_id VARCHAR(255) NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 
-def load_transactions():
+                FOREIGN KEY (user_id)
+                    REFERENCES users(id)
+                    ON DELETE CASCADE,
+
+                UNIQUE (provider, provider_user_id)
+            )
+        """)
+
+        #Create index for user identity lookups
+        cursor.execute("""
+            CREATE INDEX IF NOT EXISTS idx_user_identities_user_id
+            ON user_identities(user_id)
+        """)
+
+        # 4. Create transactions table
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS transactions (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                user_id BIGINT NOT NULL,
+                trans_type VARCHAR(20) NOT NULL,
+                amount NUMERIC(15, 2) NOT NULL,
+                category VARCHAR(100) NOT NULL,
+                note TEXT,
+                transaction_date DATE NOT NULL DEFAULT CURRENT_DATE,
+
+                FOREIGN KEY (user_id)
+                    REFERENCES users(id)
+                    ON DELETE CASCADE
+            )
+        """)
+
+        #composite index for transaction queries
+        cursor.execute("""
+            CREATE INDEX IF NOT EXISTS idx_transactions_user_date
+            ON transactions(user_id, transaction_date DESC)
+        """)
+
+        connection.commit()
+
+    except Exception:
+        connection.rollback()
+        raise
+
+    finally:
+        cursor.close()
+        connection.close()
+
+
+def resolve_user_identity(provider, provider_user_id):
+    connection = get_connection()
+    cursor = connection.cursor()
+
+    try:
+        provider_user_id = str(provider_user_id)
+
+        # Check whether this platform identity already exists
+        cursor.execute("""
+            SELECT user_id
+            FROM user_identities
+            WHERE provider = %s AND provider_user_id = %s
+        """, (provider, provider_user_id))
+
+        result = cursor.fetchone()
+
+        if result:
+            connection.commit()
+            return result[0]
+
+        # Create a new VAULT user
+        cursor.execute("""
+            INSERT INTO users DEFAULT VALUES
+            RETURNING id
+        """)
+
+        new_user_id = cursor.fetchone()[0]
+
+        # Link the platform identity to the VAULT user
+        cursor.execute("""
+            INSERT INTO user_identities
+                (user_id, provider, provider_user_id)
+            VALUES (%s, %s, %s)
+            ON CONFLICT (provider, provider_user_id)
+            DO NOTHING
+            RETURNING user_id
+        """, (new_user_id, provider, provider_user_id))
+
+        result = cursor.fetchone()
+
+        if result:
+            user_id = result[0]
+        else:
+            # Another request created this identity simultaneously
+            cursor.execute("""
+                SELECT user_id
+                FROM user_identities
+                WHERE provider = %s AND provider_user_id = %s
+            """, (provider, provider_user_id))
+
+            user_id = cursor.fetchone()[0]
+
+            # Remove the unused user we just created
+            cursor.execute("""
+                DELETE FROM users WHERE id = %s
+            """, (new_user_id,))
+
+        connection.commit()
+        return user_id
+
+    except Exception:
+        connection.rollback()
+        raise
+
+    finally:
+        cursor.close()
+        connection.close()
+
+
+def load_transactions(user_id):
     start = time.time()
 
     connection = get_connection()
-
-    if DEBUG_DB:
-        print(f"Connection took {time.time() - start:.3f}s")
-
-    query_start = time.time()
-
     cursor = connection.cursor()
-    cursor.execute(
-        "SELECT trans_type, amount, category, note, date FROM transactions"
-    )
 
-    rows = cursor.fetchall()
+    try:
+        if DEBUG_DB:
+            print(f"Connection took {time.time() - start:.3f}s")
 
-    if DEBUG_DB:
-        print(f"Query took {time.time() - query_start:.3f}s")
+        query_start = time.time()
 
-    transactions = []
+        cursor.execute("""
+            SELECT trans_type, amount, category, note, transaction_date
+            FROM transactions
+            WHERE user_id = %s
+            ORDER BY transaction_date ASC, id ASC
+        """, (user_id,))
 
-    for row in rows:
-        transaction = Transaction(
-            trans_type=row[0],
-            amount=row[1],
-            category=row[2],
-            note=row[3],
-            date=str(row[4])
-        )
-        transactions.append(transaction)
+        rows = cursor.fetchall()
 
-    cursor.close()
-    connection.close()
+        if DEBUG_DB:
+            print(f"Query took {time.time() - query_start:.3f}s")
 
-    return transactions
+        transactions = []
 
-def record_transaction(trans_type, amount, category, note):
-    
-    date = datetime.now().strftime("%Y-%m-%d")
-    
+        for row in rows:
+            transaction = Transaction(
+                trans_type=row[0],
+                amount=row[1],
+                category=row[2],
+                note=row[3],
+                date=str(row[4])
+            )
+            transactions.append(transaction)
+
+        return transactions
+
+    finally:
+        cursor.close()
+        connection.close()
+
+
+def record_transaction(user_id, trans_type, amount, category, note):
+
     connection = get_connection()
     cursor = connection.cursor()
-    
-    cursor.execute("""
-        INSERT INTO transactions (trans_type, amount, category, note, date)
-        VALUES (%s, %s, %s, %s, %s)
-    """, (trans_type, amount, category, note, date))
 
-    connection.commit()
-    cursor.close()
-    connection.close()
+    try:
+        cursor.execute("""
+            INSERT INTO transactions
+                (user_id, trans_type, amount, category, note)
+            VALUES (%s, %s, %s, %s, %s)
+        """, (user_id, trans_type, amount, category, note))
+
+        connection.commit()
+
+    except Exception:
+        connection.rollback()
+        raise
+
+    finally:
+        cursor.close()
+        connection.close()
