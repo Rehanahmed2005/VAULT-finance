@@ -154,55 +154,67 @@ def resolve_user_identity(provider, provider_user_id):
         connection.close()
 
 
-def load_transactions():
+def load_transactions(user_id):
     start = time.time()
 
     connection = get_connection()
-
-    if DEBUG_DB:
-        print(f"Connection took {time.time() - start:.3f}s")
-
-    query_start = time.time()
-
     cursor = connection.cursor()
-    cursor.execute(
-        "SELECT trans_type, amount, category, note, date FROM transactions"
-    )
 
-    rows = cursor.fetchall()
+    try:
+        if DEBUG_DB:
+            print(f"Connection took {time.time() - start:.3f}s")
 
-    if DEBUG_DB:
-        print(f"Query took {time.time() - query_start:.3f}s")
+        query_start = time.time()
 
-    transactions = []
+        cursor.execute("""
+            SELECT trans_type, amount, category, note, transaction_date
+            FROM transactions
+            WHERE user_id = %s
+            ORDER BY transaction_date ASC, id ASC
+        """, (user_id,))
 
-    for row in rows:
-        transaction = Transaction(
-            trans_type=row[0],
-            amount=row[1],
-            category=row[2],
-            note=row[3],
-            date=str(row[4])
-        )
-        transactions.append(transaction)
+        rows = cursor.fetchall()
 
-    cursor.close()
-    connection.close()
+        if DEBUG_DB:
+            print(f"Query took {time.time() - query_start:.3f}s")
 
-    return transactions
+        transactions = []
 
-def record_transaction(trans_type, amount, category, note):
-    
-    date = datetime.now().strftime("%Y-%m-%d")
-    
+        for row in rows:
+            transaction = Transaction(
+                trans_type=row[0],
+                amount=row[1],
+                category=row[2],
+                note=row[3],
+                date=str(row[4])
+            )
+            transactions.append(transaction)
+
+        return transactions
+
+    finally:
+        cursor.close()
+        connection.close()
+
+
+def record_transaction(user_id, trans_type, amount, category, note):
+
     connection = get_connection()
     cursor = connection.cursor()
-    
-    cursor.execute("""
-        INSERT INTO transactions (trans_type, amount, category, note, date)
-        VALUES (%s, %s, %s, %s, %s)
-    """, (trans_type, amount, category, note, date))
 
-    connection.commit()
-    cursor.close()
-    connection.close()
+    try:
+        cursor.execute("""
+            INSERT INTO transactions
+                (user_id, trans_type, amount, category, note)
+            VALUES (%s, %s, %s, %s, %s)
+        """, (user_id, trans_type, amount, category, note))
+
+        connection.commit()
+
+    except Exception:
+        connection.rollback()
+        raise
+
+    finally:
+        cursor.close()
+        connection.close()
