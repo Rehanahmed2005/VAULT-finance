@@ -39,10 +39,14 @@ def get_suggestions(suggestions):
 def get_quick_suggestion(transactions):
     """Suggest the most occuring transaction"""
     count = {}
+    display = {}
 
     for transaction in transactions:
-        pattern = (transaction.category, transaction.amount, transaction.note)
-        count[pattern] = count.get(pattern, 0) + 1 
+        note = transaction.note or ""
+        normalized_note = " ".join(note.strip().lower().split())
+        key = (transaction.category, transaction.amount, normalized_note)
+        count[key] = count.get(key, 0) + 1
+        display[key] = (transaction.category, transaction.amount, note.strip())
 
     count = sorted(count, key=lambda x: count[x], reverse=True)[:3]
-    return count
+    return [display[key] for key in count]
